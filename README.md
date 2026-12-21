@@ -10,4 +10,4 @@ Refresh from `/workspace/rep-web/refresh.sh` (requires `FIELD_LEDGER_PASSCODE`; 
 
 Monies received (GC and WD together) is `received.html`, linked from the passcode screen. Rebuild it with `tools/build_monies_received.py`. The same `FIELD_LEDGER_PASSCODE` seals the page; the script never prints or stores the passcode. Pages uploads `received.html` only after that seal. An unlocked file on a review branch is omitted from the Pages artifact.
 
-The office PC can refresh that sealed page every two hours. The installer and the setup steps are in `tools/install_cash_flow_task.ps1`. Run it on NobleOfficeMgr. It does not contain the passcode.
+The office PC can refresh that sealed page every two hours. The installer and the setup steps are in `tools/install_cash_flow_task.ps1`. Run it on NobleOfficeMgr. It does not contain the passcode. That updater reads payment mail from classic Outlook for both `mgr@noblegcllc.com` and `mgr@noblewandd.com`. It does not use Gmail OAuth. `--check` needs classic Outlook, `Monies_Received_2026.xlsx`, and `FIELD_LEDGER_PASSCODE`.

@@ -9,14 +9,7 @@
 # 2. Set the passcode for this Windows user only, then sign out and back in
 #    so the scheduled task can see it. Do not put it in a file or in git:
 #      [Environment]::SetEnvironmentVariable("FIELD_LEDGER_PASSCODE", "<the passcode>", "User")
-# 3. Gmail, for mgr@noblewandd.com:
-#      - In Google Cloud, create an OAuth desktop client for that account.
-#      - Save the downloaded JSON as
-#        C:\Users\kelly\NobleOfficeMgr\cash-flow-carnival\gmail-client.json
-#      - From the repo folder, run:
-#        py -3 tools\cash_flow_update.py --gmail-consent
-#      - Sign in as mgr@noblewandd.com and allow read-only Gmail.
-# 4. GitHub push:
+# 3. GitHub push:
 #      - Install Git Credential Manager if it is not already installed.
 #      - In the repo folder, run: git push origin main
 #      - Sign in with an account that can push main. The credential stays
@@ -24,14 +17,20 @@
 #      - If GitHub rejects the push because main requires a pull request,
 #        a bypass for this PC's account is required before the live page
 #        can update by itself.
-# 5. Outlook must already be signed in as mgr@noblegcllc.com. The task runs
-#    only while Kelly is logged on, so Outlook can be read. The screen can
-#    be locked. If the PC is asleep, the missed run starts after it wakes
-#    and looks back over the gap.
-# 6. Install the task:
+# 4. Classic Outlook on this PC must already be signed in to both
+#    mgr@noblegcllc.com (Store: mgr@noblegcllc.com) and
+#    mgr@noblewandd.com (Store: mgr@noblewandd.com). The updater reads
+#    those stores only. It does not move, mark, delete, or send mail, and
+#    it does not use Gmail OAuth, gmail-client.json, or gmail-token.json.
+#    The task runs only while Kelly is logged on, so Outlook can be read.
+#    The screen can be locked. If the PC is asleep, the missed run starts
+#    after it wakes and looks back over the gap.
+# 5. Install the task:
 #      powershell -ExecutionPolicy Bypass -File tools\install_cash_flow_task.ps1
-# 7. Check without publishing:
+# 6. Check without publishing:
 #      py -3 tools\cash_flow_update.py --check
+#    --check needs classic Outlook, Monies_Received_2026.xlsx, and
+#    FIELD_LEDGER_PASSCODE. No Gmail setup is required.
 #
 # Failures are written to:
 #   C:\Users\kelly\NobleOfficeMgr\logs\cash-flow-carnival.log
@@ -61,7 +60,7 @@ if (-not $python) {
     Write-Error "Install Python 3 on this PC, then run this installer again."
 }
 $pythonExe = $python.Source
-$pipArgs = @("-m", "pip", "install", "--user", "openpyxl", "cryptography", "pywin32", "google-auth", "google-auth-oauthlib", "google-api-python-client")
+$pipArgs = @("-m", "pip", "install", "--user", "openpyxl", "cryptography", "pywin32")
 $runArgs = "`"$scriptPath`""
 if ($python.Name -like "py*") {
     $pipArgs = @("-3") + $pipArgs

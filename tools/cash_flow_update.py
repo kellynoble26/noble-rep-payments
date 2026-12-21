@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Append new payments on Kelly's PC and publish a sealed Cash Flow Carnival page.
 
-Reads individual QuickBooks "Payment received" mail from the GC Outlook
-mailbox and the WD Gmail mailbox, plus posted bank-deposit alerts. Batched
-"money on its way" mail is ignored. When nothing new is found, this exits
-without committing. The passcode is read from FIELD_LEDGER_PASSCODE and is
-never printed.
+Reads individual QuickBooks "Payment received" mail from classic desktop
+Outlook for both mgr@noblegcllc.com (GC) and mgr@noblewandd.com (WD), plus
+posted bank-deposit alerts. Mail is read only: nothing is moved, marked,
+deleted, or sent. Batched "money on its way" mail is ignored. When nothing
+new is found, this exits without committing. The passcode is read from
+FIELD_LEDGER_PASSCODE and is never printed.
 
 This does not install the scheduled task. Run tools/install_cash_flow_task.ps1
 on NobleOfficeMgr for that.
@@ -28,7 +29,9 @@ from zoneinfo import ZoneInfo
 AZ = ZoneInfo("America/Phoenix")
 GC_ADDRESS = "mgr@noblegcllc.com"
 WD_ADDRESS = "mgr@noblewandd.com"
+MAILBOXES = (("GC", GC_ADDRESS), ("WD", WD_ADDRESS))
 FIRST_SINCE = datetime(2026, 11, 20, tzinfo=AZ)
+OL_FOLDER_INBOX = 6
 
 WORKBOOK = Path(os.environ.get(
     "CASH_FLOW_WORKBOOK",
@@ -45,14 +48,6 @@ LOG_PATH = Path(os.environ.get(
 STATE_PATH = Path(os.environ.get(
     "CASH_FLOW_STATE",
     r"C:\Users\kelly\NobleOfficeMgr\cash-flow-carnival\state.json",
-))
-GMAIL_CLIENT = Path(os.environ.get(
-    "CASH_FLOW_GMAIL_CLIENT",
-    r"C:\Users\kelly\NobleOfficeMgr\cash-flow-carnival\gmail-client.json",
-))
-GMAIL_TOKEN = Path(os.environ.get(
-    "CASH_FLOW_GMAIL_TOKEN",
-    r"C:\Users\kelly\NobleOfficeMgr\cash-flow-carnival\gmail-token.json",
 ))
 
 BATCH_MAIL = re.compile(
@@ -321,22 +316,72 @@ def append_rows(path: Path, items: list[dict]) -> None:
     wb.save(path)
 
 
-def read_outlook(since: datetime) -> list[dict]:
+def outlook_namespace():
     import win32com.client
 
     outlook = win32com.client.Dispatch("Outlook.Application")
-    namespace = outlook.GetNamespace("MAPI")
-    store = None
-    for account in namespace.Accounts:
-        address = str(getattr(account, "SmtpAddress", "") or "").casefold()
-        if address == GC_ADDRESS:
-            store = account.DeliveryStore
-            break
-    if store is None:
-        raise RuntimeError(f"Outlook is signed in, but {GC_ADDRESS} is not one of the accounts")
-    inbox = store.GetDefaultFolder(6)
+    return outlook.GetNamespace("MAPI")
+
+
+def _com_items(collection) -> list:
+    if collection is None:
+        return []
+    try:
+        return list(collection)
+    except TypeError:
+        count = int(getattr(collection, "Count", 0) or 0)
+        return [collection.Item(index) for index in range(1, count + 1)]
+
+
+def _label_matches(value: str, address: str) -> bool:
+    text = re.sub(r"\s+", " ", (value or "").strip()).casefold()
+    wanted = address.casefold()
+    if not text or not wanted:
+        return False
+    return text == wanted or text == f"store: {wanted}" or wanted in text
+
+
+def store_for_address(namespace, address: str):
+    """Return the Outlook store for one signed-in mailbox, or None."""
+    for account in _com_items(getattr(namespace, "Accounts", None)):
+        smtp = str(getattr(account, "SmtpAddress", "") or "")
+        display = str(getattr(account, "DisplayName", "") or "")
+        if _label_matches(smtp, address) or _label_matches(display, address):
+            store = getattr(account, "DeliveryStore", None)
+            if store is not None:
+                return store
+    for store in _com_items(getattr(namespace, "Stores", None)):
+        name = str(getattr(store, "DisplayName", "") or "")
+        if _label_matches(name, address):
+            return store
+    for folder in _com_items(getattr(namespace, "Folders", None)):
+        name = str(getattr(folder, "Name", "") or getattr(folder, "DisplayName", "") or "")
+        if _label_matches(name, address):
+            store = getattr(folder, "Store", None)
+            return store if store is not None else folder
+    return None
+
+
+def _received_when(item) -> datetime | None:
+    received = getattr(item, "ReceivedTime", None)
+    if received is None:
+        return None
+    try:
+        return datetime(
+            received.year, received.month, received.day,
+            received.hour, received.minute, tzinfo=AZ,
+        )
+    except Exception:
+        if hasattr(received, "timestamp"):
+            return datetime.fromtimestamp(received.timestamp(), AZ)
+        return None
+
+
+def read_store_mail(store, since: datetime, mailbox: str) -> list[dict]:
+    """Read Inbox and its child folders. Does not move, mark, delete, or send."""
+    inbox = store.GetDefaultFolder(OL_FOLDER_INBOX)
     found: list[dict] = []
-    folders = [inbox, *list(inbox.Folders)]
+    folders = [inbox, *_com_items(getattr(inbox, "Folders", None))]
     for folder in folders:
         items = folder.Items
         items.Sort("[ReceivedTime]", True)
@@ -345,89 +390,38 @@ def read_outlook(since: datetime) -> list[dict]:
             count += 1
             if count > 400:
                 break
-            received = getattr(item, "ReceivedTime", None)
-            if received is None:
-                continue
-            when = datetime.fromtimestamp(received.timestamp(), AZ) if hasattr(received, "timestamp") else since
-            try:
-                when = datetime(
-                    received.year, received.month, received.day,
-                    received.hour, received.minute, tzinfo=AZ,
-                )
-            except Exception:
+            when = _received_when(item)
+            if when is None:
                 continue
             if when < since:
                 break
             subject = str(getattr(item, "Subject", "") or "")
             body = str(getattr(item, "Body", "") or "") or str(getattr(item, "HTMLBody", "") or "")
-            parsed = parse_message(subject, body, when, "GC")
+            parsed = parse_message(subject, body, when, mailbox)
             if parsed:
                 found.append(parsed)
     return found
 
 
-def gmail_service():
-    from google.auth.transport.requests import Request
-    from google.oauth2.credentials import Credentials
-    from googleapiclient.discovery import build
-
-    scopes = ["https://www.googleapis.com/auth/gmail.readonly"]
-    creds = Credentials.from_authorized_user_file(str(GMAIL_TOKEN), scopes)
-    if creds.expired and creds.refresh_token:
-        creds.refresh(Request())
-        GMAIL_TOKEN.write_text(creds.to_json(), encoding="utf-8")
-    return build("gmail", "v1", credentials=creds, cache_discovery=False)
-
-
-def gmail_consent() -> None:
-    from google_auth_oauthlib.flow import InstalledAppFlow
-
-    if not GMAIL_CLIENT.exists():
-        raise SystemExit(
-            f"Save the Gmail desktop OAuth client to {GMAIL_CLIENT} first. "
-            "The installer steps name that file."
-        )
-    scopes = ["https://www.googleapis.com/auth/gmail.readonly"]
-    flow = InstalledAppFlow.from_client_secrets_file(str(GMAIL_CLIENT), scopes)
-    creds = flow.run_local_server(port=0, open_browser=True)
-    GMAIL_TOKEN.parent.mkdir(parents=True, exist_ok=True)
-    GMAIL_TOKEN.write_text(creds.to_json(), encoding="utf-8")
-    print(f"Gmail consent saved for {WD_ADDRESS}. The token is only on this PC.")
-
-
-def read_gmail(since: datetime) -> list[dict]:
-    service = gmail_service()
-    query = (
-        f"after:{since.strftime('%Y/%m/%d')} "
-        '(subject:"payment received" OR subject:deposit OR subject:AvidPay '
-        'OR subject:"Bank of America") -subject:"money on its way"'
-    )
-    response = service.users().messages().list(userId="me", q=query, maxResults=100).execute()
+def read_outlook(since: datetime, namespace=None) -> list[dict]:
+    if namespace is None:
+        namespace = outlook_namespace()
     found: list[dict] = []
-    for item in response.get("messages", []):
-        message = service.users().messages().get(userId="me", id=item["id"], format="full").execute()
-        headers = {h["name"].casefold(): h["value"] for h in message.get("payload", {}).get("headers", [])}
-        subject = headers.get("subject", "")
-        body = _gmail_body(message.get("payload", {}))
-        internal = datetime.fromtimestamp(int(message.get("internalDate", "0")) / 1000, AZ)
-        parsed = parse_message(subject, body, internal, "WD")
-        if parsed:
-            found.append(parsed)
+    for mailbox, address in MAILBOXES:
+        store = store_for_address(namespace, address)
+        if store is None:
+            raise RuntimeError(
+                f"Outlook is signed in, but {address} is not one of the accounts or stores"
+            )
+        found.extend(read_store_mail(store, since, mailbox))
     return found
 
 
-def _gmail_body(payload: dict) -> str:
-    import base64
-
-    parts = [payload]
-    text = []
-    while parts:
-        part = parts.pop(0)
-        parts.extend(part.get("parts") or [])
-        data = (part.get("body") or {}).get("data")
-        if data and part.get("mimeType", "").startswith("text/"):
-            text.append(base64.urlsafe_b64decode(data.encode()).decode("utf-8", "replace"))
-    return "\n".join(text)
+def gmail_consent() -> None:
+    print(
+        "Gmail consent is no longer needed. Cash Flow Carnival reads "
+        f"{WD_ADDRESS} from classic Outlook on this PC."
+    )
 
 
 def git(*args: str, cwd: Path) -> str:
@@ -482,12 +476,21 @@ def check_setup() -> int:
         problems.append(f"Workbook not found: {WORKBOOK}")
     if not (REPO / "tools" / "build_monies_received.py").exists():
         problems.append(f"Repo not found: {REPO}")
-    if not GMAIL_TOKEN.exists():
-        problems.append(f"Gmail consent has not been saved: {GMAIL_TOKEN}")
     try:
         import win32com.client  # noqa: F401
     except Exception:
         problems.append("pywin32 is not installed, so Outlook cannot be read")
+    else:
+        try:
+            namespace = outlook_namespace()
+        except Exception:
+            problems.append("Classic Outlook could not be opened")
+        else:
+            for _mailbox, address in MAILBOXES:
+                if store_for_address(namespace, address) is None:
+                    problems.append(
+                        f"Classic Outlook is signed in, but {address} is not one of the stores"
+                    )
     if problems:
         for problem in problems:
             print(problem)
@@ -500,7 +503,7 @@ def run() -> int:
     state = load_state()
     since = since_when(state)
     try:
-        incoming = read_outlook(since) + read_gmail(since)
+        incoming = read_outlook(since)
         qb_ids, prints, banks = workbook_keys(WORKBOOK)
         qb_ids.update(item.upper() for item in state.get("qb_ids", []))
         fresh = []
@@ -559,7 +562,11 @@ def run() -> int:
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--gmail-consent", action="store_true")
+    parser.add_argument(
+        "--gmail-consent",
+        action="store_true",
+        help="Deprecated. WD mail is read from classic Outlook; Gmail OAuth is unused.",
+    )
     parser.add_argument("--check", action="store_true")
     args = parser.parse_args()
     if args.gmail_consent:
