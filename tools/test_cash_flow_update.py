@@ -1,13 +1,109 @@
-"""Parser checks for the office-PC Cash Flow Carnival update. No mailboxes are read."""
+"""Parser and Outlook-store checks for the office-PC Cash Flow Carnival update.
 
+No live mailboxes are read. Fake Outlook objects stand in for classic COM.
+"""
+
+from __future__ import annotations
+
+import io
+import os
+import sys
+import tempfile
 import unittest
+from contextlib import redirect_stdout
 from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from zoneinfo import ZoneInfo
 
-from cash_flow_update import bank_key, fingerprint, is_new, parse_message
+import cash_flow_update
+from cash_flow_update import (
+    GC_ADDRESS,
+    WD_ADDRESS,
+    bank_key,
+    check_setup,
+    fingerprint,
+    gmail_consent,
+    is_new,
+    parse_message,
+    read_outlook,
+    store_for_address,
+)
 
 AZ = ZoneInfo("America/Phoenix")
 WHEN = datetime(2026, 11, 24, 9, 15, tzinfo=AZ)
+SINCE = datetime(2026, 11, 20, tzinfo=AZ)
+ROOT = Path(__file__).resolve().parents[1]
+
+
+class FakeItems(list):
+    def Sort(self, *_args, **_kwargs) -> None:
+        self.sort(key=lambda item: item.ReceivedTime, reverse=True)
+
+
+class FakeMail:
+    def __init__(self, subject: str, body: str, received: datetime, unread: bool = True):
+        self.Subject = subject
+        self.Body = body
+        self.HTMLBody = ""
+        self.ReceivedTime = received
+        self.UnRead = unread
+        self.saved = False
+        self.moved = False
+        self.deleted = False
+        self.sent = False
+
+    def Save(self) -> None:
+        self.saved = True
+
+    def Move(self, *_args, **_kwargs) -> None:
+        self.moved = True
+
+    def Delete(self) -> None:
+        self.deleted = True
+
+    def Send(self) -> None:
+        self.sent = True
+
+
+class FakeFolder:
+    def __init__(self, items: list[FakeMail], children: list | None = None):
+        self.Items = FakeItems(items)
+        self.Folders = children or []
+
+
+class FakeStore:
+    def __init__(self, display_name: str, inbox: FakeFolder):
+        self.DisplayName = display_name
+        self._inbox = inbox
+
+    def GetDefaultFolder(self, folder_id: int) -> FakeFolder:
+        if folder_id != 6:
+            raise AssertionError(f"unexpected folder {folder_id}")
+        return self._inbox
+
+
+class FakeAccount:
+    def __init__(self, smtp: str, store: FakeStore):
+        self.SmtpAddress = smtp
+        self.DisplayName = smtp
+        self.DeliveryStore = store
+
+
+class FakeNamespace:
+    def __init__(self, accounts=None, stores=None, folders=None):
+        self.Accounts = accounts or []
+        self.Stores = stores or []
+        self.Folders = folders or []
+
+
+def payment_mail(invoice: str, amount: str, txn: str, received: datetime = WHEN) -> FakeMail:
+    return FakeMail(
+        f"Payment received: Invoice #{invoice}-(WD Customer)",
+        f"You received a payment of ${amount}\nTransaction ID {txn}\nInvoice #{invoice}",
+        received,
+    )
 
 
 class ParseTests(unittest.TestCase):
@@ -23,6 +119,19 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(item["amount_cents"], 475000)
         self.assertEqual(item["qb_id"], "ABC123XYZ")
         self.assertIn("222", item["subject"])
+        self.assertEqual(item["deposit"], "11/24/2026")
+        self.assertEqual(item["received"][:10], "2026-11-24")
+
+    def test_wd_payment_is_tagged_wd(self):
+        item = parse_message(
+            "Payment received: Invoice #1291-(GREG FOX)",
+            "You received a payment of $2,251.93\nTransaction ID WD123456\nInvoice #1291",
+            WHEN,
+            "WD",
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["co"], "WD")
+        self.assertEqual(fingerprint(item)[0], "WD")
 
     def test_money_on_its_way_is_ignored(self):
         self.assertIsNone(parse_message(
@@ -50,6 +159,7 @@ class ParseTests(unittest.TestCase):
         self.assertIsNotNone(item)
         self.assertEqual(item["kind"], "bank")
         self.assertEqual(item["amount_cents"], 5_000_000)
+        self.assertEqual(item["deposit"], "11/24/2026")
 
     def test_duplicate_quickbooks_id_is_not_new(self):
         item = parse_message(
@@ -69,6 +179,211 @@ class ParseTests(unittest.TestCase):
         )
         self.assertFalse(is_new(item, set(), set(), {bank_key(item)}))
         self.assertEqual(fingerprint(item)[0], "GC")
+
+
+class OutlookStoreTests(unittest.TestCase):
+    def test_store_found_by_account_smtp(self):
+        store = FakeStore(GC_ADDRESS, FakeFolder([]))
+        namespace = FakeNamespace(accounts=[FakeAccount(GC_ADDRESS, store)])
+        self.assertIs(store_for_address(namespace, GC_ADDRESS), store)
+
+    def test_store_found_by_classic_store_display_name(self):
+        store = FakeStore(f"Store: {WD_ADDRESS}", FakeFolder([]))
+        namespace = FakeNamespace(stores=[store])
+        self.assertIs(store_for_address(namespace, WD_ADDRESS), store)
+
+    def test_store_found_by_root_folder_name(self):
+        store = FakeStore(WD_ADDRESS, FakeFolder([]))
+        folder = SimpleNamespace(Name=f"Store: {WD_ADDRESS}", Store=store)
+        namespace = FakeNamespace(folders=[folder])
+        self.assertIs(store_for_address(namespace, WD_ADDRESS), store)
+
+    def test_read_outlook_reads_gc_and_wd_stores(self):
+        gc_mail = payment_mail("4533", "4,750.00", "GCMAIL01")
+        wd_mail = payment_mail("1291", "2,251.93", "WDMAIL01")
+        gc_store = FakeStore(f"Store: {GC_ADDRESS}", FakeFolder([gc_mail]))
+        wd_store = FakeStore(f"Store: {WD_ADDRESS}", FakeFolder([wd_mail]))
+        namespace = FakeNamespace(stores=[gc_store, wd_store])
+        found = read_outlook(SINCE, namespace=namespace)
+        by_box = {item["co"]: item for item in found}
+        self.assertEqual(set(by_box), {"GC", "WD"})
+        self.assertEqual(by_box["GC"]["qb_id"], "GCMAIL01")
+        self.assertEqual(by_box["WD"]["qb_id"], "WDMAIL01")
+        self.assertEqual(by_box["WD"]["amount_cents"], 225193)
+
+    def test_read_outlook_uses_same_inbox_pattern_for_wd_subfolder(self):
+        nested = payment_mail("1400", "100.00", "WDNEST01")
+        inbox = FakeFolder([], children=[FakeFolder([nested])])
+        gc_store = FakeStore(GC_ADDRESS, FakeFolder([]))
+        wd_store = FakeStore(WD_ADDRESS, inbox)
+        namespace = FakeNamespace(
+            accounts=[FakeAccount(GC_ADDRESS, gc_store), FakeAccount(WD_ADDRESS, wd_store)]
+        )
+        found = read_outlook(SINCE, namespace=namespace)
+        self.assertEqual(len(found), 1)
+        self.assertEqual(found[0]["co"], "WD")
+        self.assertEqual(found[0]["qb_id"], "WDNEST01")
+
+    def test_old_mail_is_skipped(self):
+        old = payment_mail("1100", "50.00", "OLDMAIL1", datetime(2026, 11, 1, 8, 0, tzinfo=AZ))
+        gc_store = FakeStore(GC_ADDRESS, FakeFolder([old]))
+        wd_store = FakeStore(WD_ADDRESS, FakeFolder([]))
+        namespace = FakeNamespace(stores=[gc_store, wd_store])
+        self.assertEqual(read_outlook(SINCE, namespace=namespace), [])
+
+    def test_reading_mail_does_not_mutate_messages(self):
+        gc_mail = payment_mail("4533", "4,750.00", "GCMAIL01")
+        wd_mail = payment_mail("1291", "2,251.93", "WDMAIL01")
+        namespace = FakeNamespace(stores=[
+            FakeStore(GC_ADDRESS, FakeFolder([gc_mail])),
+            FakeStore(WD_ADDRESS, FakeFolder([wd_mail])),
+        ])
+        read_outlook(SINCE, namespace=namespace)
+        for mail in (gc_mail, wd_mail):
+            self.assertTrue(mail.UnRead)
+            self.assertFalse(mail.saved)
+            self.assertFalse(mail.moved)
+            self.assertFalse(mail.deleted)
+            self.assertFalse(mail.sent)
+
+    def test_missing_wd_store_is_an_error(self):
+        namespace = FakeNamespace(stores=[FakeStore(GC_ADDRESS, FakeFolder([]))])
+        with self.assertRaises(RuntimeError) as raised:
+            read_outlook(SINCE, namespace=namespace)
+        self.assertIn(WD_ADDRESS, str(raised.exception))
+
+    def test_wd_batch_mail_is_still_ignored(self):
+        batch = FakeMail(
+            "Your money's on its way",
+            "Payment received $2,251.93 will be deposited",
+            WHEN,
+        )
+        namespace = FakeNamespace(stores=[
+            FakeStore(GC_ADDRESS, FakeFolder([])),
+            FakeStore(WD_ADDRESS, FakeFolder([batch])),
+        ])
+        self.assertEqual(read_outlook(SINCE, namespace=namespace), [])
+
+
+class SetupTests(unittest.TestCase):
+    def test_gmail_oauth_files_are_not_required(self):
+        source = Path(cash_flow_update.__file__).read_text(encoding="utf-8")
+        self.assertNotIn("gmail-token.json", source)
+        self.assertNotIn("gmail-client.json", source)
+        self.assertNotIn("read_gmail", source)
+        self.assertFalse(hasattr(cash_flow_update, "GMAIL_TOKEN"))
+        self.assertFalse(hasattr(cash_flow_update, "read_gmail"))
+
+    def test_deprecated_gmail_consent_explains_outlook(self):
+        buffer = io.StringIO()
+        with redirect_stdout(buffer):
+            gmail_consent()
+        text = buffer.getvalue()
+        self.assertIn("no longer needed", text)
+        self.assertIn(WD_ADDRESS, text)
+        self.assertIn("classic Outlook", text)
+
+    def test_check_passes_without_gmail_setup(self):
+        gc_store = FakeStore(f"Store: {GC_ADDRESS}", FakeFolder([]))
+        wd_store = FakeStore(f"Store: {WD_ADDRESS}", FakeFolder([]))
+        namespace = FakeNamespace(stores=[gc_store, wd_store])
+        fake_win32 = SimpleNamespace(client=SimpleNamespace())
+        with tempfile.TemporaryDirectory() as tmp:
+            workbook = Path(tmp) / "Monies_Received_2026.xlsx"
+            workbook.write_bytes(b"xlsx")
+            repo = Path(tmp) / "repo"
+            (repo / "tools").mkdir(parents=True)
+            (repo / "tools" / "build_monies_received.py").write_text("# stub\n", encoding="utf-8")
+            env = {"FIELD_LEDGER_PASSCODE": "set-but-not-printed"}
+            buffer = io.StringIO()
+            with patch.dict(os.environ, env, clear=False), \
+                    patch.object(cash_flow_update, "WORKBOOK", workbook), \
+                    patch.object(cash_flow_update, "REPO", repo), \
+                    patch.dict(sys.modules, {"win32com": fake_win32, "win32com.client": fake_win32.client}), \
+                    patch.object(cash_flow_update, "outlook_namespace", return_value=namespace), \
+                    redirect_stdout(buffer):
+                self.assertEqual(check_setup(), 0)
+            output = buffer.getvalue()
+            self.assertIn("Setup looks ready", output)
+            self.assertNotIn("Gmail", output)
+            self.assertNotIn("set-but-not-printed", output)
+
+    def test_check_reports_missing_wd_store(self):
+        namespace = FakeNamespace(stores=[FakeStore(GC_ADDRESS, FakeFolder([]))])
+        fake_win32 = SimpleNamespace(client=SimpleNamespace())
+        with tempfile.TemporaryDirectory() as tmp:
+            workbook = Path(tmp) / "Monies_Received_2026.xlsx"
+            workbook.write_bytes(b"xlsx")
+            repo = Path(tmp) / "repo"
+            (repo / "tools").mkdir(parents=True)
+            (repo / "tools" / "build_monies_received.py").write_text("# stub\n", encoding="utf-8")
+            buffer = io.StringIO()
+            with patch.dict(os.environ, {"FIELD_LEDGER_PASSCODE": "x"}, clear=False), \
+                    patch.object(cash_flow_update, "WORKBOOK", workbook), \
+                    patch.object(cash_flow_update, "REPO", repo), \
+                    patch.dict(sys.modules, {"win32com": fake_win32, "win32com.client": fake_win32.client}), \
+                    patch.object(cash_flow_update, "outlook_namespace", return_value=namespace), \
+                    redirect_stdout(buffer):
+                self.assertEqual(check_setup(), 1)
+            self.assertIn(WD_ADDRESS, buffer.getvalue())
+
+    def test_installer_and_readme_drop_gmail_oauth(self):
+        installer = (ROOT / "tools" / "install_cash_flow_task.ps1").read_text(encoding="utf-8")
+        readme = (ROOT / "README.md").read_text(encoding="utf-8")
+        self.assertNotIn("--gmail-consent", installer)
+        self.assertNotIn("google-auth", installer)
+        self.assertNotIn("OAuth desktop client", installer)
+        self.assertIn("does not use Gmail OAuth", installer)
+        self.assertIn(WD_ADDRESS, installer)
+        self.assertIn("Classic Outlook", installer)
+        self.assertIn("does not use Gmail OAuth", readme)
+
+
+class WorkbookAppendTests(unittest.TestCase):
+    def test_append_keeps_existing_columns_and_month_of_receipt(self):
+        from openpyxl import Workbook, load_workbook
+
+        from cash_flow_update import append_rows
+
+        item = parse_message(
+            "Payment received: Invoice #1291-(GREG FOX)",
+            "You received a payment of $2,251.93\nTransaction ID WD123456\nInvoice #1291",
+            WHEN,
+            "WD",
+        )
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Monies_Received_2026.xlsx"
+            wb = Workbook()
+            gc = wb.active
+            gc.title = "GC"
+            wd = wb.create_sheet("WD")
+            headers = [
+                "Mailbox",
+                "Date Received (AZ)",
+                "Customer",
+                "Invoice #",
+                "Invoice Amount",
+                "Amount Received",
+                "Deposit/Paid Date",
+                "Method",
+                "Source",
+                "Subject",
+            ]
+            gc.append(headers)
+            wd.append(headers)
+            wb.save(path)
+            append_rows(path, [item])
+            saved = load_workbook(path)
+            try:
+                self.assertEqual([cell.value for cell in saved["WD"][1]], headers)
+                self.assertEqual(saved["WD"].max_column, 10)
+                row = [cell.value for cell in saved["WD"][2]]
+                self.assertEqual(row[0], "WD")
+                self.assertEqual(row[1], "2026-11-24 09:15")
+                self.assertEqual(row[6], "11/24/2026")
+                self.assertEqual(saved["GC"].max_row, 1)
+            finally:
+                saved.close()
 
 
 if __name__ == "__main__":
