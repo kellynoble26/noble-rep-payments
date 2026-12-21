@@ -51,9 +51,26 @@ EXPECTED_MONTHS = {
 }
 
 LONG_DIGITS = re.compile(r"\d{7,}")
+SSN_OR_EIN = re.compile(r"\b\d{3}-\d{2}-\d{4}\b|\b\d{2}-\d{7}\b")
 SENSITIVE = re.compile(
     r"\b\d{3}-\d{2}-\d{4}\b|\b\d{2}-\d{7}\b|\b\d{9}\b"
 )
+# Consecutive digits after an explicit check label are payment identifiers,
+# including 6-10+ digit corporate check numbers. Hyphenated SSN/EIN values
+# and unlabeled long digit strings stay blocked.
+LABELED_CHECK_NUMBER = re.compile(
+    r"(?i)\b(?:check|chk)\b(?:\s*(?:#|no\.?|number|num\.?))?\s*\d+(?![\d-])"
+)
+
+
+def looks_sensitive(blob: str) -> bool:
+    """True when a field may contain an account, routing, SSN, or EIN number."""
+    if not blob:
+        return False
+    if SSN_OR_EIN.search(blob):
+        return True
+    cleaned = LABELED_CHECK_NUMBER.sub(" ", blob)
+    return bool(SENSITIVE.search(cleaned) or LONG_DIGITS.search(cleaned))
 
 
 def cents(value) -> int | None:
@@ -126,8 +143,7 @@ def load_rows(path: Path) -> list[dict]:
             }
             for field in ("customer", "invoice", "deposit", "method", "source", "subject"):
                 blob = record[field]
-                check_number = field == "subject" and "Check #" in blob
-                if SENSITIVE.search(blob) or (LONG_DIGITS.search(blob) and not check_number):
+                if looks_sensitive(blob):
                     raise SystemExit(
                         f"Refusing to publish {sheet} row {excel_row} {field}: "
                         "possible account, routing, SSN, or EIN"
@@ -189,8 +205,7 @@ def load_csv_rows(gc_path: Path, wd_path: Path) -> list[dict]:
                 }
                 for field in ("customer", "invoice", "deposit", "method", "source", "subject"):
                     blob = record[field]
-                    check_number = field == "subject" and "Check #" in blob
-                    if SENSITIVE.search(blob) or (LONG_DIGITS.search(blob) and not check_number):
+                    if looks_sensitive(blob):
                         raise SystemExit(
                             f"Refusing to publish {sheet} row {excel_row} {field}: "
                             "possible account, routing, SSN, or EIN"
@@ -450,7 +465,7 @@ def apply_branch_deposits(rows: list[dict]) -> None:
         row["customer"] = customer
         row["method"] = method
         for blob in (customer, method):
-            if SENSITIVE.search(blob) or LONG_DIGITS.search(blob):
+            if looks_sensitive(blob):
                 raise SystemExit(f"Branch deposit correction looks sensitive: {blob}")
         found.add(key)
     missing = set(fixes) - found
