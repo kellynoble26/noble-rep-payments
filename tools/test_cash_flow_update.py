@@ -209,6 +209,20 @@ class ParseTests(unittest.TestCase):
             "GC",
         ))
 
+    def test_owner_distribution_and_early_notice_are_ignored(self):
+        self.assertIsNone(parse_message(
+            "NOBLE WINDOWS DOORS LLC sent you $7,500.00",
+            "NOBLE WINDOWS DOORS LLC sent you $7,500.00\nowner distro\nBank of America",
+            WHEN,
+            "GC",
+        ))
+        self.assertIsNone(parse_message(
+            "Amy Grulke, PLLC sent you a payment arriving Dec 21",
+            "Amy Grulke, PLLC initiated a payment of $1,187.90\nArriving by Monday, Dec 21, 2026",
+            WHEN,
+            "GC",
+        ))
+
     def test_incoming_zelle_is_kept(self):
         item = parse_message(
             "Kathryn Peple sent you $711.21",

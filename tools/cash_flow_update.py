@@ -79,6 +79,16 @@ OUTGOING_MAIL = re.compile(
 INBOUND_BANK = re.compile(
     r"(?i)(deposit|sent you|posted credit|counter credit|mobile check|you received)"
 )
+NOT_CUSTOMER_RECEIPT = re.compile(
+    r"(?i)("
+    r"owner distro|"
+    r"noble windows(?:\s+doors)?(?:\s+llc)?\s+sent you|"
+    r"noble general contracting(?:\s+llc)?\s+sent you|"
+    r"payment arriving|"
+    r"\barriving\b|"
+    r"payment initiated"
+    r")"
+)
 PAYMENT_RECEIVED = re.compile(r"payment received", re.IGNORECASE)
 MONEY = re.compile(r"\$\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\.(\d{2})")
 INVOICE = re.compile(r"Invoice\s*(?:no\.?|#)?\s*[:.]?\s*((?:IN-)?\d{3,6}[A-Z]{0,4})", re.IGNORECASE)
@@ -147,6 +157,12 @@ def is_outgoing_text(value: str) -> bool:
     return bool(OUTGOING_MAIL.search(value or ""))
 
 
+def is_excluded_receipt(value: str) -> bool:
+    """True when the text is not a genuine inbound customer receipt."""
+    text = value or ""
+    return is_outgoing_text(text) or bool(NOT_CUSTOMER_RECEIPT.search(text))
+
+
 def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> dict | None:
     """Return one payment, or None when the message is not a received payment."""
     subject = subject or ""
@@ -156,7 +172,7 @@ def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> 
         return None
     if PENDING_MAIL.search(combined):
         return None
-    if is_outgoing_text(combined):
+    if is_excluded_receipt(combined):
         return None
     if received.tzinfo is None:
         received = received.replace(tzinfo=AZ)

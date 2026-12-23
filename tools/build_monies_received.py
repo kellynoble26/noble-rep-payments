@@ -26,7 +26,7 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
-from cash_flow_update import is_outgoing_text
+from cash_flow_update import is_excluded_receipt
 
 ROOT = Path(__file__).resolve().parents[1]
 ITERATIONS = 2_000_000
@@ -158,11 +158,11 @@ def load_rows(path: Path) -> list[dict]:
 
 
 def drop_outgoing_rows(rows: list[dict]) -> list[dict]:
-    """Keep receipts only. Outgoing Zelle, withdrawals, and drafts are not monies received."""
+    """Keep genuine customer receipts only."""
     kept: list[dict] = []
     for row in rows:
         blob = " ".join(str(row.get(field) or "") for field in ("customer", "method", "source", "subject"))
-        if is_outgoing_text(blob):
+        if is_excluded_receipt(blob):
             continue
         item = dict(row)
         item["i"] = len(kept)
