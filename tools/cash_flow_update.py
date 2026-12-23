@@ -3,8 +3,10 @@
 
 Reads individual QuickBooks "Payment received" mail from classic desktop
 Outlook for both mgr@noblegcllc.com (GC) and mgr@noblewandd.com (WD), plus
-posted bank-deposit alerts. Mail is read only: nothing is moved, marked,
-deleted, or sent. Batched "money on its way" mail is ignored. When nothing
+posted bank-deposit alerts. Outgoing Zelle payments, withdrawals, ACH
+drafts, debits, and other non-deposit bank alerts are ignored. Mail is read
+only: nothing is moved, marked, deleted, or sent. Batched "money on its way"
+mail is ignored. When nothing
 new is found, this exits without committing. The passcode is read from
 FIELD_LEDGER_PASSCODE and is never printed.
 
@@ -59,8 +61,33 @@ PENDING_MAIL = re.compile(
     re.IGNORECASE,
 )
 OUTGOING_MAIL = re.compile(
-    r"(?i)(has been sent|withdrawal was made|payment has been scheduled|"
-    r"processing your direct deposit|contractor payment is)"
+    r"(?i)("
+    r"has been sent|"
+    r"withdrawal was made|"
+    r"\bwithdrawal\b|"
+    r"\bdebit(?:ed)?\b|"
+    r"elec(?:tronic)? draft|"
+    r"payment has been scheduled|"
+    r"processing your direct deposit|"
+    r"contractor payment is|"
+    r"funds will be withdrawn|"
+    r"sent from account|"
+    r"zelle.{0,80}payment of\s*\$|"
+    r"payment of\s*\$[0-9,]+\.\d{2}\s+to\s+"
+    r")"
+)
+INBOUND_BANK = re.compile(
+    r"(?i)(deposit|sent you|posted credit|counter credit|mobile check|you received)"
+)
+NOT_CUSTOMER_RECEIPT = re.compile(
+    r"(?i)("
+    r"owner distro|"
+    r"noble windows(?:\s+doors)?(?:\s+llc)?\s+sent you|"
+    r"noble general contracting(?:\s+llc)?\s+sent you|"
+    r"payment arriving|"
+    r"\barriving\b|"
+    r"payment initiated"
+    r")"
 )
 PAYMENT_RECEIVED = re.compile(r"payment received", re.IGNORECASE)
 MONEY = re.compile(r"\$\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\.(\d{2})")
@@ -125,6 +152,17 @@ def since_when(state: dict) -> datetime:
     return parsed.astimezone(AZ) - timedelta(days=2)
 
 
+def is_outgoing_text(value: str) -> bool:
+    """True when mail or a report row is money leaving, not a receipt."""
+    return bool(OUTGOING_MAIL.search(value or ""))
+
+
+def is_excluded_receipt(value: str) -> bool:
+    """True when the text is not a genuine inbound customer receipt."""
+    text = value or ""
+    return is_outgoing_text(text) or bool(NOT_CUSTOMER_RECEIPT.search(text))
+
+
 def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> dict | None:
     """Return one payment, or None when the message is not a received payment."""
     subject = subject or ""
@@ -134,7 +172,7 @@ def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> 
         return None
     if PENDING_MAIL.search(combined):
         return None
-    if OUTGOING_MAIL.search(combined):
+    if is_excluded_receipt(combined):
         return None
     if received.tzinfo is None:
         received = received.replace(tzinfo=AZ)
@@ -206,6 +244,8 @@ def _quickbooks_payment(subject: str, body: str, received: datetime, mailbox: st
 
 def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> dict | None:
     if PAYMENT_RECEIVED.search(subject):
+        return None
+    if not INBOUND_BANK.search(f"{subject}\n{body}"):
         return None
     amounts = [money_cents(whole + "." + cents) for whole, cents in MONEY.findall(body)]
     unique = list(dict.fromkeys(amounts))

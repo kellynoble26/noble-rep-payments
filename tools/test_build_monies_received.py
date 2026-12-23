@@ -196,6 +196,72 @@ class PublisherRowTests(unittest.TestCase):
                     self.assertIn(field, str(raised.exception))
                     self.assertIn("possible account, routing, SSN, or EIN", str(raised.exception))
 
+    def test_outgoing_zelle_rows_are_not_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Monies_Received_2026.xlsx"
+            write_workbook(
+                path,
+                [
+                    payment_row(customer="Jim Bohlander", amount=2081.58, subject="We received your mobile check deposit"),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=4061.57,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="Zelle payment of $4,061.57 to Gila Cabinet and Stone has been sent",
+                    ),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=302.70,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="Zelle payment of $302.70 to Gila Cabinet and Stone has been sent",
+                    ),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=270.57,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="Zelle payment of $270.57 to Gila Cabinet and Stone has been sent",
+                    ),
+                ],
+            )
+            rows = load_rows(path)
+            self.assertEqual([row["customer"] for row in rows], ["Jim Bohlander"])
+            self.assertEqual(rows[0]["i"], 0)
+
+    def test_owner_distribution_and_early_notice_are_not_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Monies_Received_2026.xlsx"
+            write_workbook(
+                path,
+                [
+                    payment_row(
+                        customer="Amy Grulke, PLLC",
+                        amount=1187.90,
+                        source="BILL",
+                        subject="Your payment from Amy Grulke, PLLC deposited; memo Inv IN-10034HZ",
+                    ),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=7500.00,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="NOBLE WINDOWS DOORS LLC sent you $7,500.00",
+                    ),
+                    payment_row(
+                        customer="BANK OF AMERICA",
+                        amount=1187.90,
+                        method="BANK OF AMERICA",
+                        source="Bank deposit alert",
+                        subject="Amy Grulke, PLLC sent you a payment arriving Dec 21",
+                    ),
+                ],
+            )
+            rows = load_rows(path)
+            self.assertEqual([row["customer"] for row in rows], ["Amy Grulke, PLLC"])
+            self.assertEqual(rows[0]["amountCents"], 118790)
+
     def test_csv_loader_allows_labeled_check_and_refuses_account(self):
         with tempfile.TemporaryDirectory() as tmp:
             gc_ok = Path(tmp) / "gc.csv"

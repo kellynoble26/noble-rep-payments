@@ -26,6 +26,8 @@ from pathlib import Path
 
 from openpyxl import load_workbook
 
+from cash_flow_update import is_excluded_receipt
+
 ROOT = Path(__file__).resolve().parents[1]
 ITERATIONS = 2_000_000
 
@@ -152,7 +154,20 @@ def load_rows(path: Path) -> list[dict]:
                 raise SystemExit(f"{sheet} row {excel_row} deposit date is {record['deposit']!r}")
             rows.append(record)
             index += 1
-    return rows
+    return drop_outgoing_rows(rows)
+
+
+def drop_outgoing_rows(rows: list[dict]) -> list[dict]:
+    """Keep genuine customer receipts only."""
+    kept: list[dict] = []
+    for row in rows:
+        blob = " ".join(str(row.get(field) or "") for field in ("customer", "method", "source", "subject"))
+        if is_excluded_receipt(blob):
+            continue
+        item = dict(row)
+        item["i"] = len(kept)
+        kept.append(item)
+    return kept
 
 
 def load_csv_rows(gc_path: Path, wd_path: Path) -> list[dict]:
@@ -214,7 +229,7 @@ def load_csv_rows(gc_path: Path, wd_path: Path) -> list[dict]:
                     raise SystemExit(f"{sheet} row {excel_row} deposit date is {record['deposit']!r}")
                 rows.append(record)
                 index += 1
-    return rows
+    return drop_outgoing_rows(rows)
 
 
 def rep_name(label: str) -> str:
