@@ -149,6 +149,37 @@ class ParseTests(unittest.TestCase):
             "GC",
         ))
 
+    def test_houzz_invoice_payment_is_kept(self):
+        item = parse_message(
+            "Payment received: Invoice #IN-10044HZ-(Jennifer Timm)",
+            "Payment has been received\nCustomer name   Jennifer Timm\n"
+            "Invoice no.     IN-10044HZ\n$19157.64\nAuthorization ID        11aq6mout060",
+            WHEN,
+            "GC",
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["invoice"], "IN-10044HZ")
+        self.assertEqual(item["customer"], "Jennifer Timm")
+        self.assertEqual(item["amount_cents"], 1_915_764)
+        self.assertEqual(item["qb_id"], "11aq6mout060")
+
+    def test_outgoing_zelle_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "Zelle payment of $4,061.57 to Gila Cabinet and Stone has been sent",
+            "Zelle payment of $4,061.57 to Gila Cabinet and Stone has been sent\n"
+            "Bank of America",
+            WHEN,
+            "GC",
+        ))
+
+    def test_withdrawal_alert_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "A withdrawal was made over the limit you set",
+            "A withdrawal of $5,176.58 was made from your Bank of America account",
+            WHEN,
+            "GC",
+        ))
+
     def test_posted_bank_deposit_is_kept(self):
         item = parse_message(
             "Bank of America deposit posted",
