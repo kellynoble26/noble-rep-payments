@@ -164,13 +164,20 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(item["qb_id"], "11aq6mout060")
 
     def test_outgoing_zelle_is_ignored(self):
-        self.assertIsNone(parse_message(
-            "Zelle payment of $4,061.57 to Gila Cabinet and Stone has been sent",
-            "Zelle payment of $4,061.57 to Gila Cabinet and Stone has been sent\n"
-            "Bank of America",
-            WHEN,
-            "GC",
-        ))
+        for amount, note in (
+            ("4,061.57", "CONTRACTOR QUOTE Q08932"),
+            ("302.70", "CONTRACTOR INV 2026 08015"),
+            ("270.57", "CONTRACTOR INV 2026 08099"),
+        ):
+            with self.subTest(amount=amount):
+                self.assertIsNone(parse_message(
+                    f"Zelle payment of ${amount} to Gila Cabinet and Stone has been sent",
+                    f"Zelle payment of ${amount} to Gila Cabinet and Stone has been sent\n"
+                    f"Sent from account ending in 0121\nYour message {note}\n"
+                    "Bank of America",
+                    WHEN,
+                    "GC",
+                ))
 
     def test_withdrawal_alert_is_ignored(self):
         self.assertIsNone(parse_message(
@@ -179,6 +186,39 @@ class ParseTests(unittest.TestCase):
             WHEN,
             "GC",
         ))
+
+    def test_ach_draft_and_debit_are_ignored(self):
+        self.assertIsNone(parse_message(
+            "A withdrawal was made over the limit you set",
+            "Amount $7,642.81\nType ELEC DRAFT (ACH)\nMerchant KIA ORA LLC\nBank of America",
+            WHEN,
+            "GC",
+        ))
+        self.assertIsNone(parse_message(
+            "Debit alert",
+            "A debit of $120.00 was posted to your Bank of America account",
+            WHEN,
+            "GC",
+        ))
+
+    def test_non_deposit_bank_alert_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "Bank of America alert",
+            "Your Bank of America account balance is $50,000.00",
+            WHEN,
+            "GC",
+        ))
+
+    def test_incoming_zelle_is_kept(self):
+        item = parse_message(
+            "Kathryn Peple sent you $711.21",
+            "Kathryn Peple sent you $711.21\nBank of America",
+            WHEN,
+            "WD",
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["amount_cents"], 71121)
+        self.assertEqual(item["kind"], "bank")
 
     def test_posted_bank_deposit_is_kept(self):
         item = parse_message(

@@ -196,6 +196,40 @@ class PublisherRowTests(unittest.TestCase):
                     self.assertIn(field, str(raised.exception))
                     self.assertIn("possible account, routing, SSN, or EIN", str(raised.exception))
 
+    def test_outgoing_zelle_rows_are_not_published(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Monies_Received_2026.xlsx"
+            write_workbook(
+                path,
+                [
+                    payment_row(customer="Jim Bohlander", amount=2081.58, subject="We received your mobile check deposit"),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=4061.57,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="Zelle payment of $4,061.57 to Gila Cabinet and Stone has been sent",
+                    ),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=302.70,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="Zelle payment of $302.70 to Gila Cabinet and Stone has been sent",
+                    ),
+                    payment_row(
+                        customer="Bank of America",
+                        amount=270.57,
+                        method="Bank of America",
+                        source="Bank deposit alert",
+                        subject="Zelle payment of $270.57 to Gila Cabinet and Stone has been sent",
+                    ),
+                ],
+            )
+            rows = load_rows(path)
+            self.assertEqual([row["customer"] for row in rows], ["Jim Bohlander"])
+            self.assertEqual(rows[0]["i"], 0)
+
     def test_csv_loader_allows_labeled_check_and_refuses_account(self):
         with tempfile.TemporaryDirectory() as tmp:
             gc_ok = Path(tmp) / "gc.csv"
