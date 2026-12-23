@@ -58,13 +58,20 @@ PENDING_MAIL = re.compile(
     r"\b(pending|scheduled to arrive|will be deposited|will arrive|not yet posted)\b",
     re.IGNORECASE,
 )
+OUTGOING_MAIL = re.compile(
+    r"(?i)(has been sent|withdrawal was made|payment has been scheduled|"
+    r"processing your direct deposit|contractor payment is)"
+)
 PAYMENT_RECEIVED = re.compile(r"payment received", re.IGNORECASE)
 MONEY = re.compile(r"\$\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\.(\d{2})")
-INVOICE = re.compile(r"Invoice\s*#?\s*[:.]?\s*(\d{3,6})", re.IGNORECASE)
-SUBJECT_CUSTOMER = re.compile(r"Invoice\s*#\d+\s*[-–]\s*\((.+)\)\s*$", re.IGNORECASE)
+INVOICE = re.compile(r"Invoice\s*(?:no\.?|#)?\s*[:.]?\s*((?:IN-)?\d{3,6}[A-Z]{0,4})", re.IGNORECASE)
+SUBJECT_CUSTOMER = re.compile(r"Invoice\s*#(?:IN-)?\d+[A-Z]{0,4}\s*[-–]\s*\((.+)\)\s*$", re.IGNORECASE)
 LABELED_LINE = re.compile(r"(?im)^(customer|paid by)\s*[:\-]?\s*(.+?)\s*$")
+CUSTOMER_NAME = re.compile(
+    r"(?i)customer name\s+(.+?)(?:\s+customer email|\s+invoice no|\s+paid date|$)"
+)
 TXN = re.compile(
-    r"(?i)(?:transaction|payment)\s*(?:id|number|#)\s*[:#]?\s*([A-Z0-9]{6,})"
+    r"(?i)(?:(?:transaction|payment)\s*(?:id|number|#)|authorization id)\s*[:#]?\s*([A-Z0-9]{6,})"
 )
 RECEIVED_AMOUNT = re.compile(
     r"(?i)(?:you received(?: a payment of)?|payment of|amount received|deposit(?: of| amount)?)\s*\$\s*([0-9,]+\.\d{2})"
@@ -127,6 +134,8 @@ def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> 
         return None
     if PENDING_MAIL.search(combined):
         return None
+    if OUTGOING_MAIL.search(combined):
+        return None
     if received.tzinfo is None:
         received = received.replace(tzinfo=AZ)
     received = received.astimezone(AZ)
@@ -155,6 +164,9 @@ def _customer(subject: str, body: str) -> str:
     labeled = LABELED_LINE.search(body)
     if labeled:
         return re.sub(r"\s+", " ", labeled.group(2)).strip()
+    named_body = CUSTOMER_NAME.search(body)
+    if named_body:
+        return re.sub(r"\s+", " ", named_body.group(1)).strip()
     return ""
 
 
