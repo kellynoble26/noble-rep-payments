@@ -12,7 +12,7 @@ from openpyxl import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from build_monies_received import load_csv_rows, load_rows, looks_sensitive
+from build_monies_received import REPORT_HTML, load_csv_rows, load_rows, looks_sensitive
 
 HEADERS = [
     "Mailbox",
@@ -195,6 +195,12 @@ class PublisherRowTests(unittest.TestCase):
                         load_rows(path)
                     self.assertIn(field, str(raised.exception))
                     self.assertIn("possible account, routing, SSN, or EIN", str(raised.exception))
+
+    def test_print_css_leaves_orientation_to_the_browser(self):
+        self.assertIn("@page { size: auto; margin: 0.45in; }", REPORT_HTML)
+        self.assertNotIn("size: letter", REPORT_HTML)
+        self.assertNotIn("size: portrait", REPORT_HTML)
+        self.assertNotIn("letter portrait", REPORT_HTML)
 
     def test_csv_loader_allows_labeled_check_and_refuses_account(self):
         with tempfile.TemporaryDirectory() as tmp:

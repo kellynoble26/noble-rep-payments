@@ -568,7 +568,7 @@ REPORT_HTML = r"""<!doctype html>
 <meta name="robots" content="noindex,nofollow">
 <title>Receipts and Reps</title>
 <style>
-@page { size: letter; margin: 0.45in; }
+@page { size: auto; margin: 0.45in; }
 * { box-sizing: border-box; }
 html, body { margin: 0; }
 body {
