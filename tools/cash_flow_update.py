@@ -72,6 +72,36 @@ RECEIVED_AMOUNT = re.compile(
 BANK_HINT = re.compile(
     r"(?i)\b(avidpay|bank of america|bofa|deposit (?:alert|received|posted)|posted deposit)\b"
 )
+# Outgoing or non-deposit Bank of America alerts are not monies received.
+OUTGOING_BANK_ALERT = re.compile(
+    r"(?i)("
+    r"has been sent|"
+    r"withdrawal was made|"
+    r"withdrawal over the limit|"
+    r"payment confirmation|"
+    r"you've added .+ as a zelle recipient|"
+    r"zelle recipient"
+    r")"
+)
+INCOMING_BANK_DEPOSIT = re.compile(
+    r"(?i)("
+    r"deposit (?:alert|received|posted)|"
+    r"posted deposit|"
+    r"sent you|"
+    r"deposit of"
+    r")"
+)
+BOFA_ALERT = re.compile(r"(?i)\b(bank of america|bofa)\b")
+# Owner draws and transfers between Noble GC and Noble Windows and Doors.
+INTERNAL_TRANSFER = re.compile(
+    r"(?i)\b("
+    r"noble windows(?:\s+and|\s*&)?\s+doors(?:\s+llc)?|"
+    r"noble windows doors(?:\s+llc)?|"
+    r"noble gc|"
+    r"noble general contracting(?:\s+llc)?|"
+    r"noble drywall(?:\s*(?:&|and)\s*interior)?(?:\s+llc)?"
+    r")\b"
+)
 
 
 def money_cents(value: str) -> int:
@@ -132,6 +162,8 @@ def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> 
     received = received.astimezone(AZ)
     if PAYMENT_RECEIVED.search(subject) or PAYMENT_RECEIVED.search(body[:500]):
         return _quickbooks_payment(subject, body, received, mailbox)
+    if OUTGOING_BANK_ALERT.search(combined):
+        return None
     if BANK_HINT.search(combined):
         return _bank_deposit(subject, body, received, mailbox)
     return None
@@ -194,6 +226,14 @@ def _quickbooks_payment(subject: str, body: str, received: datetime, mailbox: st
 
 def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> dict | None:
     if PAYMENT_RECEIVED.search(subject):
+        return None
+    combined = f"{subject}\n{body}"
+    if OUTGOING_BANK_ALERT.search(combined):
+        return None
+    if INTERNAL_TRANSFER.search(combined):
+        return None
+    # A Bank of America alert is kept only when it is an incoming deposit.
+    if BOFA_ALERT.search(combined) and not INCOMING_BANK_DEPOSIT.search(combined):
         return None
     amounts = [money_cents(whole + "." + cents) for whole, cents in MONEY.findall(body)]
     unique = list(dict.fromkeys(amounts))

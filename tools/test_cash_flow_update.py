@@ -161,6 +161,63 @@ class ParseTests(unittest.TestCase):
         self.assertEqual(item["amount_cents"], 5_000_000)
         self.assertEqual(item["deposit"], "11/24/2026")
 
+    def test_outgoing_zelle_alert_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "Zelle® payment of $795.00 to B&E GRANITE COUNTERTOP LLC has been sent",
+            "Zelle® payment of $795.00 to B&E GRANITE COUNTERTOP LLC has been sent\nBank of America",
+            WHEN,
+            "GC",
+        ))
+
+    def test_withdrawal_alert_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "A withdrawal was made over the limit you set",
+            "A withdrawal was made over the limit you set\nAmount $7,642.81\nBank of America",
+            WHEN,
+            "GC",
+        ))
+
+    def test_payment_confirmation_alert_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "Payment Confirmation",
+            "Payment Confirmation\n$286.23\nBANK OF AMERICA",
+            WHEN,
+            "GC",
+        ))
+
+    def test_non_deposit_bofa_alert_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "Bank of America alert",
+            "Bank of America\nYour available balance is $1,234.56",
+            WHEN,
+            "GC",
+        ))
+
+    def test_internal_noble_transfer_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "NOBLE WINDOWS DOORS LLC sent you $7,500.00",
+            "NOBLE WINDOWS DOORS LLC sent you $7,500.00\nBank of America",
+            WHEN,
+            "GC",
+        ))
+        self.assertIsNone(parse_message(
+            "Noble General Contracting sent you $1,200.00",
+            "Noble General Contracting sent you $1,200.00\nBank of America",
+            WHEN,
+            "WD",
+        ))
+
+    def test_incoming_customer_bofa_payment_is_kept(self):
+        item = parse_message(
+            "Amy Grulke, PLLC sent you a payment",
+            "Amy Grulke, PLLC sent you a payment of $1,187.90\nBank of America",
+            WHEN,
+            "GC",
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["kind"], "bank")
+        self.assertEqual(item["amount_cents"], 118790)
+
     def test_duplicate_quickbooks_id_is_not_new(self):
         item = parse_message(
             "Payment received: Invoice #4534-(Mark Kampf-222)",
