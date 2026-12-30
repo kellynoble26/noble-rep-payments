@@ -97,6 +97,8 @@ INCOMING_BANK_DEPOSIT = re.compile(
     r")"
 )
 BOFA_ALERT = re.compile(r"(?i)\b(bank of america|bofa)\b")
+# Incoming Sugey Moreno Zelles are rent payments, not customer receipts.
+RENT_ZELLE = re.compile(r"(?i)\bsugey\s+moreno\b")
 # Owner draws and transfers between Noble GC and Noble Windows and Doors.
 INTERNAL_TRANSFER = re.compile(
     r"(?i)\b("
@@ -161,6 +163,8 @@ def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> 
     if BATCH_MAIL.search(combined):
         return None
     if PENDING_MAIL.search(combined):
+        return None
+    if RENT_ZELLE.search(combined):
         return None
     if received.tzinfo is None:
         received = received.replace(tzinfo=AZ)
@@ -236,6 +240,8 @@ def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> 
     if OUTGOING_BANK_ALERT.search(combined):
         return None
     if INTERNAL_TRANSFER.search(combined):
+        return None
+    if RENT_ZELLE.search(combined):
         return None
     # A Bank of America alert is kept only when it is an incoming deposit.
     if BOFA_ALERT.search(combined) and not INCOMING_BANK_DEPOSIT.search(combined):

@@ -207,6 +207,20 @@ class ParseTests(unittest.TestCase):
             "WD",
         ))
 
+    def test_sugey_moreno_rent_zelle_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "SUGEY MORENO sent you $1,400.00",
+            "SUGEY MORENO sent you $1,400.00\nMemo: house\nBank of America",
+            WHEN,
+            "GC",
+        ))
+        self.assertIsNone(parse_message(
+            "Zelle payment received",
+            "Sugey Moreno sent you $1,400.00 for house\nBank of America deposit alert",
+            WHEN,
+            "GC",
+        ))
+
     def test_incoming_customer_bofa_payment_is_kept(self):
         item = parse_message(
             "Amy Grulke, PLLC sent you a payment",
