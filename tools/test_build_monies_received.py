@@ -233,7 +233,12 @@ class PublisherRowTests(unittest.TestCase):
             apply_rep_map(rows, map_path)
             self.assertEqual(rows[0]["rep"], "Nick")
             self.assertEqual(subject_rep("Paid; Rep: George (007)"), "George")
+            self.assertEqual(subject_rep("Paid; Rep: Eric (George) per Kelly; Rep: Eric (333)"), "Eric")
             self.assertEqual(write_rep_marker("Paid; Rep: Nick (222)", "Christian"), "Paid; Rep: Christian (444)")
+            self.assertEqual(
+                write_rep_marker("Paid; Rep: Eric (George) per Kelly; Rep: Eric (333)", "Eric"),
+                "Paid per Kelly; Rep: Eric (333)",
+            )
 
     def test_csv_loader_allows_labeled_check_and_refuses_account(self):
         with tempfile.TemporaryDirectory() as tmp:

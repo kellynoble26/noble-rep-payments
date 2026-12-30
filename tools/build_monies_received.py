@@ -258,9 +258,10 @@ ALLOWED_REPS = {
 
 
 def subject_rep(subject: str) -> str | None:
-    match = SUBJECT_REP.search(subject or "")
-    if not match:
+    matches = list(SUBJECT_REP.finditer(subject or ""))
+    if not matches:
         return None
+    match = matches[-1]
     name, code = match.group(1), match.group(2)
     if name == "Unassigned":
         return "Unassigned"
