@@ -231,7 +231,12 @@ def norm_customer(value: str) -> str:
     return " ".join(value.split())
 
 
-SUBJECT_REP = re.compile(r"Rep:\s*([A-Za-z]+)\s*\((\d+)\)")
+SUBJECT_REP = re.compile(
+    r"Rep:\s*(Unassigned|Eric \(George\)|Eric \(Christian\)|[A-Za-z]+)(?:\s*\((\d+)\))?"
+)
+REP_MARK = re.compile(
+    r"(?:;\s*)?Rep:\s*(?:Unassigned|Eric \(George\)|Eric \(Christian\)|[A-Za-z]+(?:\s*\(\d+\))?)"
+)
 REP_CODES = {
     "222": "Nick",
     "333": "Eric",
@@ -239,16 +244,50 @@ REP_CODES = {
     "444": "Christian",
     "555": "Daniel",
 }
+REP_CODE_FOR_NAME = {name: code for code, name in REP_CODES.items()}
+ALLOWED_REPS = {
+    "Nick",
+    "George",
+    "Eric",
+    "Christian",
+    "Eric (George)",
+    "Eric (Christian)",
+    "Daniel",
+    "Unassigned",
+}
 
 
 def subject_rep(subject: str) -> str | None:
-    match = SUBJECT_REP.search(subject)
+    match = SUBJECT_REP.search(subject or "")
     if not match:
         return None
     name, code = match.group(1), match.group(2)
-    if REP_CODES.get(code) != name:
-        return None
-    return name
+    if name == "Unassigned":
+        return "Unassigned"
+    if name in {"Eric (George)", "Eric (Christian)"}:
+        return name
+    if code:
+        if REP_CODES.get(code) != name:
+            return None
+        return name
+    if name in REP_CODE_FOR_NAME:
+        return name
+    return None
+
+
+def rep_marker(rep: str) -> str:
+    if rep not in ALLOWED_REPS:
+        raise ValueError(f"Unknown rep: {rep}")
+    code = REP_CODE_FOR_NAME.get(rep)
+    if code:
+        return f"Rep: {rep} ({code})"
+    return f"Rep: {rep}"
+
+
+def write_rep_marker(subject: str, rep: str) -> str:
+    cleaned = REP_MARK.sub("", subject or "").strip(" ;")
+    marker = rep_marker(rep)
+    return f"{cleaned}; {marker}" if cleaned else marker
 
 
 def load_exclusions(path: Path) -> set[tuple[str, str]]:
@@ -330,10 +369,9 @@ def apply_rep_map(rows: list[dict], map_path: Path) -> None:
                     chosen = name
             if chosen:
                 row["rep"] = chosen
-        if row["rep"] == "Unassigned" and row["co"] == "WD":
-            noted = subject_rep(row["subject"])
-            if noted:
-                row["rep"] = noted
+        noted = subject_rep(row["subject"])
+        if noted:
+            row["rep"] = noted
         if row["rep"] == "Unassigned" and APPLY_REP_CODES:
             reps = code_reps(row)
             if len(reps) == 1:
@@ -798,6 +836,16 @@ button.drill, button.back {
 button.drill:hover, button.back:hover { color: #163a5c; background: #f3ecdf; }
 button.back { font-weight: 700; margin: 0 0 10px; padding: 6px 10px; }
 .subject { min-width: 220px; }
+select.rep-edit {
+  font: inherit;
+  max-width: 160px;
+  border: 1px solid #d6c7b0;
+  border-radius: 6px;
+  background: #fff;
+  color: #1c1917;
+  padding: 2px 4px;
+}
+.rep-save-note { margin: 8px 2px 0; color: #444; font-size: 13px; }
 .empty { color: #57534e; padding: 12px 4px; }
 .note { margin: 0 0 8px; color: #444; }
 #summary-card[hidden], #month-card[hidden], #payment-card[hidden],
@@ -822,6 +870,7 @@ button.back { font-weight: 700; margin: 0 0 10px; padding: 6px 10px; }
 @media print {
   header.top, .noprint, .check { display: none !important; }
   .printonly { display: block; }
+  .printonly.rep-print { display: inline; }
   .printonly h1 { font-size: 18px; margin: 0 0 2px; color: #1c1917; }
   .printonly p { margin: 0 0 8px; color: #444; }
   body { background: #fff; }
@@ -857,6 +906,7 @@ button.back { font-weight: 700; margin: 0 0 10px; padding: 6px 10px; }
       </div>
     </div>
     <div class="actions noprint">
+      <button type="button" id="save-reps">Save rep changes</button>
       <button type="button" id="print">Print</button>
     </div>
   </div>
@@ -957,6 +1007,7 @@ button.back { font-weight: 700; margin: 0 0 10px; padding: 6px 10px; }
     <p class="note" id="summary-note"></p>
     <div id="summary-body"></div>
   </section>
+  <p class="rep-save-note noprint" id="rep-save-note">Change a rep in the payments list. Totals update on this page. Save rep changes, then put rep-overrides.json in OneDrive Documents\Cash Flow Carnival so the office PC can write the assignment into Monies_Received_2026.xlsx.</p>
   <p class="check noprint" id="check"></p>
 </main>
 <script>
@@ -1017,6 +1068,109 @@ const SUMMARY_LABEL = {
 };
 const repOf = row => row.rep || "Unassigned";
 const REP_ORDER = ["Nick", "George", "Eric", "Christian", "Eric (George)", "Eric (Christian)", "Daniel", "Unassigned"];
+const OVERRIDE_KEY = "cashFlowCarnivalRepOverrides";
+for (const row of PAYMENTS) row.bakedRep = row.rep || "Unassigned";
+
+function paymentKey(row) {
+  return [row.co, row.when, row.invoice || "", String(row.amountCents), row.customer || ""].join("|");
+}
+
+function readOverrides() {
+  try {
+    return JSON.parse(localStorage.getItem(OVERRIDE_KEY) || "{}") || {};
+  } catch (err) {
+    return {};
+  }
+}
+
+function writeOverrides(map) {
+  localStorage.setItem(OVERRIDE_KEY, JSON.stringify(map));
+}
+
+function applyStoredOverrides() {
+  const stored = readOverrides();
+  for (const row of PAYMENTS) {
+    const hit = stored[paymentKey(row)];
+    if (hit && REP_ORDER.includes(hit)) row.rep = hit;
+  }
+}
+
+function setRep(row, rep) {
+  if (!REP_ORDER.includes(rep)) return;
+  row.rep = rep;
+  const stored = readOverrides();
+  const key = paymentKey(row);
+  if (rep === row.bakedRep) delete stored[key];
+  else stored[key] = rep;
+  writeOverrides(stored);
+}
+
+function repSelect(row) {
+  const wrap = el("span");
+  const select = el("select", "rep-edit noprint");
+  select.setAttribute("aria-label", "Rep for " + (row.customer || "payment"));
+  for (const name of REP_ORDER) {
+    const option = el("option", "", name);
+    option.value = name;
+    if (name === repOf(row)) option.selected = true;
+    select.append(option);
+  }
+  select.addEventListener("change", () => {
+    setRep(row, select.value);
+    render();
+  });
+  wrap.append(select, el("span", "printonly rep-print", repOf(row)));
+  return wrap;
+}
+
+function overridePayload() {
+  const stored = readOverrides();
+  const overrides = [];
+  for (const row of PAYMENTS) {
+    const key = paymentKey(row);
+    if (!stored[key]) continue;
+    overrides.push({
+      co: row.co,
+      when: row.when,
+      customer: row.customer,
+      invoice: row.invoice || "",
+      amountCents: row.amountCents,
+      rep: stored[key]
+    });
+  }
+  return { updated: new Date().toISOString(), overrides };
+}
+
+async function saveRepChanges() {
+  const payload = overridePayload();
+  const note = document.getElementById("rep-save-note");
+  if (!payload.overrides.length) {
+    note.textContent = "No rep changes to save.";
+    return;
+  }
+  const blob = new Blob([JSON.stringify(payload, null, 2)], { type: "application/json" });
+  try {
+    if (window.showSaveFilePicker) {
+      const handle = await window.showSaveFilePicker({
+        suggestedName: "rep-overrides.json",
+        types: [{ description: "Rep overrides", accept: { "application/json": [".json"] } }]
+      });
+      const writable = await handle.createWritable();
+      await writable.write(blob);
+      await writable.close();
+      note.textContent = "Saved rep-overrides.json. Put that file in OneDrive Documents\\Cash Flow Carnival. The office PC writes the assignments into Monies_Received_2026.xlsx on the next Cash Flow Carnival run.";
+      return;
+    }
+  } catch (err) {
+    if (err && err.name === "AbortError") return;
+  }
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(blob);
+  link.download = "rep-overrides.json";
+  link.click();
+  URL.revokeObjectURL(link.href);
+  note.textContent = "Downloaded rep-overrides.json. Put that file in OneDrive Documents\\Cash Flow Carnival. The office PC writes the assignments into Monies_Received_2026.xlsx on the next Cash Flow Carnival run.";
+}
 function repGroups(rows) {
   return REP_ORDER.filter(name => rows.some(row => repOf(row) === name)).map(name => {
     const mine = rows.filter(row => repOf(row) === name);
@@ -1208,14 +1362,41 @@ function renderDrill(spec) {
   back.type = "button";
   back.id = "back-summary";
   back.addEventListener("click", () => { drill = null; render(); });
-  const lines = listed.map(row => ({
-    cells: [row.customer, row.whenText, money(row.amountCents), row.co, row.invoice, row.method, row.source]
-  }));
-  body.append(back, makeTable(
-    ["Customer", "Date", "Amount", "GC/WD", "Invoice #", "Method", "Source"],
-    lines,
-    "No payments in this total."
-  ));
+  const wrap = el("div", "scroll");
+  const table = el("table");
+  const head = el("thead");
+  const hr = el("tr");
+  ["Customer", "Date", "Amount", "GC/WD", "Invoice #", "Method", "Source", "Rep"].forEach((label, i) => {
+    hr.append(el("th", i === 2 ? "num" : "", label));
+  });
+  head.append(hr);
+  const tbody = el("tbody");
+  if (!listed.length) {
+    const tr = el("tr");
+    const td = el("td", "empty", "No payments in this total.");
+    td.colSpan = 8;
+    tr.append(td);
+    tbody.append(tr);
+  }
+  for (const row of listed) {
+    const tr = el("tr");
+    tr.append(el("td", "", row.customer));
+    tr.append(el("td", "", row.whenText));
+    tr.append(el("td", "num", money(row.amountCents)));
+    const co = el("td", "");
+    co.append(el("span", "co", row.co));
+    tr.append(co);
+    tr.append(el("td", "", row.invoice));
+    tr.append(el("td", "", row.method));
+    tr.append(el("td", "", row.source));
+    const repCell = el("td", "");
+    repCell.append(repSelect(row));
+    tr.append(repCell);
+    tbody.append(tr);
+  }
+  table.append(head, tbody);
+  wrap.append(table);
+  body.append(back, wrap);
 }
 
 function renderSummary(rows, total) {
@@ -1430,14 +1611,14 @@ function render() {
   const payments = document.getElementById("payments");
   const phead = el("thead");
   const pr = el("tr");
-  ["Mailbox", "Date Received (AZ)", "Customer", "Invoice #", "Invoice Amount", "Amount Received", "Deposit/Paid Date", "Method", "Source", "Subject"]
-    .forEach((label, i) => pr.append(el("th", (i === 4 || i === 5) ? "num" : "", label)));
+  ["Mailbox", "Date Received (AZ)", "Customer", "Rep", "Invoice #", "Invoice Amount", "Amount Received", "Deposit/Paid Date", "Method", "Source", "Subject"]
+    .forEach((label, i) => pr.append(el("th", (i === 5 || i === 6) ? "num" : "", label)));
   phead.append(pr);
   const pbody = el("tbody");
   if (!rows.length) {
     const tr = el("tr");
     const td = el("td", "empty", "No payments match.");
-    td.colSpan = 10;
+    td.colSpan = 11;
     tr.append(td);
     pbody.append(tr);
   }
@@ -1448,6 +1629,9 @@ function render() {
     tr.append(mailboxCell);
     tr.append(el("td", "", row.whenText));
     tr.append(el("td", "", row.customer));
+    const repCell = el("td", "");
+    repCell.append(repSelect(row));
+    tr.append(repCell);
     tr.append(el("td", "", row.invoice));
     tr.append(el("td", "num", money(row.invoiceCents)));
     tr.append(el("td", "num", money(row.amountCents)));
@@ -1460,7 +1644,7 @@ function render() {
   if (rows.length) {
     const totalRow = el("tr", "total");
     const label = el("td", "", "Total");
-    label.colSpan = 5;
+    label.colSpan = 6;
     totalRow.append(label, el("td", "num", money(total)));
     const rest = el("td", "");
     rest.colSpan = 4;
@@ -1573,7 +1757,9 @@ document.getElementById("q-clear").addEventListener("click", () => {
 });
 document.getElementById("sort").addEventListener("change", event => { sort = event.target.value; render(); });
 document.getElementById("print").addEventListener("click", () => window.print());
+document.getElementById("save-reps").addEventListener("click", () => { saveRepChanges(); });
 
+applyStoredOverrides();
 const problems = verifyData();
 const banner = document.getElementById("banner");
 if (problems.length) {

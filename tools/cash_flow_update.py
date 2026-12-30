@@ -19,6 +19,7 @@ import html
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 from datetime import datetime, timedelta
@@ -48,6 +49,10 @@ LOG_PATH = Path(os.environ.get(
 STATE_PATH = Path(os.environ.get(
     "CASH_FLOW_STATE",
     r"C:\Users\kelly\NobleOfficeMgr\cash-flow-carnival\state.json",
+))
+OVERRIDE_PATH = Path(os.environ.get(
+    "CASH_FLOW_REP_OVERRIDES",
+    r"C:\Users\kelly\OneDrive\Documents\Cash Flow Carnival\rep-overrides.json",
 ))
 
 BATCH_MAIL = re.compile(
@@ -319,6 +324,8 @@ def workbook_keys(path: Path) -> tuple[set[str], set[tuple], set[tuple]]:
                     prints.add((str(mailbox), norm_name(str(customer or "")), str(invoice or ""), cents, day))
                     if "bank deposit" in str(_source or "").casefold() or "avidpay" in blob.casefold():
                         banks.add((day, cents, norm_name(str(customer or ""))))
+                        if "avidpay" in blob.casefold():
+                            banks.add((day, cents, "avidpay"))
     finally:
         wb.close()
     return qb_ids, prints, banks
@@ -331,7 +338,80 @@ def is_new(item: dict, qb_ids: set[str], prints: set[tuple], banks: set[tuple]) 
         return False
     if item["kind"] == "bank" and bank_key(item) in banks:
         return False
+    if item["kind"] == "bank" and "avidpay" in f"{item['customer']} {item['method']} {item['subject']}".casefold():
+        if (item["received"][:10], item["amount_cents"], "avidpay") in banks:
+            return False
     return True
+
+
+def _override_when(value: str) -> str:
+    text = str(value or "").replace("T", " ")
+    return text[:16]
+
+
+def apply_rep_overrides(workbook: Path, override_path: Path) -> int:
+    """Write saved page rep edits into workbook Subject markers. Returns rows changed."""
+    if not override_path.exists():
+        return 0
+    sys.path.insert(0, str(REPO / "tools"))
+    from build_monies_received import ALLOWED_REPS, subject_rep, write_rep_marker
+    from openpyxl import load_workbook
+
+    payload = json.loads(override_path.read_text(encoding="utf-8"))
+    overrides = payload.get("overrides") if isinstance(payload, dict) else payload
+    if not isinstance(overrides, list):
+        raise RuntimeError("rep-overrides.json is not a list of assignments")
+
+    wb = load_workbook(workbook)
+    changed = 0
+    try:
+        for item in overrides:
+            if not isinstance(item, dict):
+                raise RuntimeError("rep-overrides.json has a bad assignment")
+            mailbox = str(item.get("co") or "")
+            rep = str(item.get("rep") or "")
+            if mailbox not in {"GC", "WD"} or rep not in ALLOWED_REPS:
+                raise RuntimeError("rep-overrides.json has an unknown mailbox or rep")
+            when = _override_when(item.get("when") or "")
+            customer = str(item.get("customer") or "")
+            invoice = str(item.get("invoice") or "")
+            amount_cents = int(item.get("amountCents"))
+            sheet = wb[mailbox]
+            matches = []
+            for excel_row in range(2, sheet.max_row + 1):
+                received = str(sheet.cell(excel_row, 2).value or "")
+                row_customer = str(sheet.cell(excel_row, 3).value or "")
+                invoice_value = sheet.cell(excel_row, 4).value
+                row_invoice = "" if invoice_value in (None, "") else str(invoice_value)
+                amount = sheet.cell(excel_row, 6).value
+                if amount in (None, ""):
+                    continue
+                cents = int((Decimal(str(amount)) * 100).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
+                if (
+                    _override_when(received) == when
+                    and row_customer == customer
+                    and row_invoice == invoice
+                    and cents == amount_cents
+                ):
+                    matches.append(excel_row)
+            if len(matches) != 1:
+                raise RuntimeError(
+                    f"Could not match one workbook row for {mailbox} {when} {customer} {amount_cents}"
+                )
+            excel_row = matches[0]
+            subject = str(sheet.cell(excel_row, 10).value or "")
+            if subject_rep(subject) == rep:
+                continue
+            sheet.cell(excel_row, 10).value = write_rep_marker(subject, rep)
+            changed += 1
+        if changed:
+            stamp = datetime.now(AZ).strftime("%Y-%m-%d_%H%M")
+            backup = workbook.with_name(f"Monies_Received_2026_BACKUP_before_rep_edit_{stamp}.xlsx")
+            shutil.copy2(workbook, backup)
+            wb.save(workbook)
+    finally:
+        wb.close()
+    return changed
 
 
 def append_rows(path: Path, items: list[dict]) -> None:
@@ -543,6 +623,11 @@ def run() -> int:
     state = load_state()
     since = since_when(state)
     try:
+        applied = apply_rep_overrides(WORKBOOK, OVERRIDE_PATH)
+        if applied:
+            state["pending_publish"] = True
+            save_state(state)
+            log_line(f"OK applied {applied} rep assignment(s) from {OVERRIDE_PATH}")
         incoming = read_outlook(since)
         qb_ids, prints, banks = workbook_keys(WORKBOOK)
         qb_ids.update(item.upper() for item in state.get("qb_ids", []))

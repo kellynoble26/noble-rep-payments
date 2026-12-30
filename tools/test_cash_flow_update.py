@@ -237,6 +237,16 @@ class ParseTests(unittest.TestCase):
         self.assertFalse(is_new(item, set(), set(), {bank_key(item)}))
         self.assertEqual(fingerprint(item)[0], "GC")
 
+    def test_renamed_avidpay_row_still_dedupes(self):
+        item = parse_message(
+            "Deposit posted",
+            "Customer: AvidPay\nA posted deposit of $39,997.45 AvidPay",
+            WHEN,
+            "GC",
+        )
+        self.assertIsNotNone(item)
+        self.assertFalse(is_new(item, set(), set(), {("2026-11-24", item["amount_cents"], "avidpay")}))
+
 
 class OutlookStoreTests(unittest.TestCase):
     def test_store_found_by_account_smtp(self):
@@ -441,6 +451,46 @@ class WorkbookAppendTests(unittest.TestCase):
                 self.assertEqual(saved["GC"].max_row, 1)
             finally:
                 saved.close()
+
+    def test_rep_overrides_write_subject_marker(self):
+        from openpyxl import Workbook, load_workbook
+
+        from cash_flow_update import apply_rep_overrides
+
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Monies_Received_2026.xlsx"
+            wb = Workbook()
+            gc = wb.active
+            gc.title = "GC"
+            wd = wb.create_sheet("WD")
+            headers = [
+                "Mailbox",
+                "Date Received (AZ)",
+                "Customer",
+                "Invoice #",
+                "Invoice Amount",
+                "Amount Received",
+                "Deposit/Paid Date",
+                "Method",
+                "Source",
+                "Subject",
+            ]
+            gc.append(headers)
+            wd.append(headers)
+            gc.append(["GC", "2026-12-15 19:43", "Sartorio", "4540", 275, 275, "12/15/2026", "QuickBooks payment", "Office", "Payment received"])
+            wb.save(path)
+            override = Path(tmp) / "rep-overrides.json"
+            override.write_text(
+                '{"overrides":[{"co":"GC","when":"2026-12-15T19:43","customer":"Sartorio","invoice":"4540","amountCents":27500,"rep":"George"}]}',
+                encoding="utf-8",
+            )
+            self.assertEqual(apply_rep_overrides(path, override), 1)
+            saved = load_workbook(path)
+            try:
+                self.assertIn("Rep: George (007)", saved["GC"].cell(2, 10).value)
+            finally:
+                saved.close()
+            self.assertEqual(apply_rep_overrides(path, override), 0)
 
 
 if __name__ == "__main__":

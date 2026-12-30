@@ -12,7 +12,15 @@ from openpyxl import Workbook
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
-from build_monies_received import REPORT_HTML, load_csv_rows, load_rows, looks_sensitive
+from build_monies_received import (
+    REPORT_HTML,
+    apply_rep_map,
+    load_csv_rows,
+    load_rows,
+    looks_sensitive,
+    subject_rep,
+    write_rep_marker,
+)
 
 HEADERS = [
     "Mailbox",
@@ -201,6 +209,31 @@ class PublisherRowTests(unittest.TestCase):
         self.assertNotIn("size: letter", REPORT_HTML)
         self.assertNotIn("size: portrait", REPORT_HTML)
         self.assertNotIn("letter portrait", REPORT_HTML)
+
+    def test_page_can_edit_reps_without_secrets(self):
+        self.assertIn("select.rep-edit", REPORT_HTML)
+        self.assertIn("Save rep changes", REPORT_HTML)
+        self.assertIn("rep-overrides.json", REPORT_HTML)
+        self.assertIn("applyStoredOverrides", REPORT_HTML)
+        self.assertNotIn("FIELD_LEDGER_PASSCODE", REPORT_HTML)
+        self.assertNotIn("ghp_", REPORT_HTML)
+        self.assertNotIn("github_pat_", REPORT_HTML)
+
+    def test_subject_rep_marker_overrides_the_map(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / "Monies_Received_2026.xlsx"
+            write_workbook(path, [payment_row(customer="Just For Kids", subject="Payment received; Rep: Nick (222)")])
+            rows = load_rows(path)
+            map_path = Path(tmp) / "rep-customer-map.csv"
+            map_path.write_text(
+                "mailbox,rep_file_customer,rep,match_type,report_customers,note\n"
+                "GC,Just For Kids,Christian (444),confirmed,Just For Kids,test\n",
+                encoding="utf-8",
+            )
+            apply_rep_map(rows, map_path)
+            self.assertEqual(rows[0]["rep"], "Nick")
+            self.assertEqual(subject_rep("Paid; Rep: George (007)"), "George")
+            self.assertEqual(write_rep_marker("Paid; Rep: Nick (222)", "Christian"), "Paid; Rep: Christian (444)")
 
     def test_csv_loader_allows_labeled_check_and_refuses_account(self):
         with tempfile.TemporaryDirectory() as tmp:
