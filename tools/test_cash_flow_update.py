@@ -207,6 +207,43 @@ class ParseTests(unittest.TestCase):
             "WD",
         ))
 
+    def test_houzz_invoice_payment_is_kept(self):
+        item = parse_message(
+            "Payment received: Invoice #IN-10037HZ-(Therapez)",
+            " $722.50\nPayment has been received\n Customer name Therapez \n Invoice no. IN-10037HZ \n"
+            " Invoice amount $722.50 \n Authorization ID 13aq3zju6590 \n",
+            WHEN,
+            "GC",
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["customer"], "Therapez")
+        self.assertEqual(item["invoice"], "IN-10037HZ")
+        self.assertEqual(item["amount_cents"], 72250)
+        self.assertEqual(item["qb_id"], "13aq3zju6590")
+
+    def test_partial_payment_records_amount_received_only(self):
+        item = parse_message(
+            "Payment received: Invoice #1450-(Michele Andreasen)",
+            " $2654.53\nPayment has been received\n Customer name Michele Andreasen \n Invoice no. 1450 \n"
+            " Invoice amount $4424.22 \n Invoice total $2654.53 \n Outstanding balance $1769.69 \n"
+            " Authorization ID 14aq9yrugu5i \n",
+            WHEN,
+            "WD",
+        )
+        self.assertIsNotNone(item)
+        self.assertEqual(item["amount_cents"], 265453)
+        self.assertEqual(item["invoice_amount"], 4424.22)
+        self.assertEqual(item["qb_id"], "14aq9yrugu5i")
+        self.assertFalse(is_new(item, {"14AQ9YRUGU5I"}, set(), set()))
+
+    def test_bianca_brown_rent_zelle_is_ignored(self):
+        self.assertIsNone(parse_message(
+            "BIANCA S BROWN sent you $688.00",
+            "BIANCA S BROWN sent you $688.00\nMemo: rent\nBank of America",
+            WHEN,
+            "GC",
+        ))
+
     def test_sugey_moreno_rent_zelle_is_ignored(self):
         self.assertIsNone(parse_message(
             "SUGEY MORENO sent you $1,400.00",

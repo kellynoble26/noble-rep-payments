@@ -65,15 +65,29 @@ PENDING_MAIL = re.compile(
 )
 PAYMENT_RECEIVED = re.compile(r"payment received", re.IGNORECASE)
 MONEY = re.compile(r"\$\s*([0-9]{1,3}(?:,[0-9]{3})*|[0-9]+)\.(\d{2})")
-INVOICE = re.compile(r"Invoice\s*#?\s*[:.]?\s*(\d{3,6})", re.IGNORECASE)
-SUBJECT_CUSTOMER = re.compile(r"Invoice\s*#\d+\s*[-–]\s*\((.+)\)\s*$", re.IGNORECASE)
-LABELED_LINE = re.compile(r"(?im)^(customer|paid by)\s*[:\-]?\s*(.+?)\s*$")
+INVOICE = re.compile(
+    r"(?i)Invoice\s*(?:no\.?|number|#)?\s*[:.]?\s*#?\s*([A-Z]{1,8}-?\d{3,8}[A-Z0-9]*|\d{3,6})"
+)
+SUBJECT_CUSTOMER = re.compile(
+    r"Invoice\s*#\s*[A-Z0-9-]+\s*[-–]\s*\((.+)\)\s*$",
+    re.IGNORECASE,
+)
+LABELED_LINE = re.compile(
+    r"(?im)^\s*(?:customer(?:\s+name)?|paid by)\s*[:\-]?\s*(.+?)\s*$"
+)
 TXN = re.compile(
-    r"(?i)(?:transaction|payment)\s*(?:id|number|#)\s*[:#]?\s*([A-Z0-9]{6,})"
+    r"(?i)(?:(?:transaction|payment)\s*(?:id|number|#)|authorization\s*id)\s*[:#]?\s*([A-Z0-9]{6,})"
 )
 RECEIVED_AMOUNT = re.compile(
     r"(?i)(?:you received(?: a payment of)?|payment of|amount received|deposit(?: of| amount)?)\s*\$\s*([0-9,]+\.\d{2})"
 )
+PAID_AMOUNT = re.compile(
+    r"(?is)\$\s*([0-9,]+\.\d{2})\s*Payment has been received"
+)
+INVOICE_AMOUNT = re.compile(
+    r"(?i)invoice\s+amount\s*\$\s*([0-9,]+\.\d{2})"
+)
+PAYMENT_METHOD = re.compile(r"(?im)^\s*payment method\s+(.+?)\s*$")
 BANK_HINT = re.compile(
     r"(?i)\b(avidpay|bank of america|bofa|deposit (?:alert|received|posted)|posted deposit)\b"
 )
@@ -97,8 +111,8 @@ INCOMING_BANK_DEPOSIT = re.compile(
     r")"
 )
 BOFA_ALERT = re.compile(r"(?i)\b(bank of america|bofa)\b")
-# Incoming Sugey Moreno Zelles are rent payments, not customer receipts.
-RENT_ZELLE = re.compile(r"(?i)\bsugey\s+moreno\b")
+# Incoming Sugey Moreno and Bianca S Brown Zelles are rent payments, not customer receipts.
+RENT_ZELLE = re.compile(r"(?i)\b(sugey\s+moreno|bianca\s+s\.?\s+brown)\b")
 # Amy Grulke, PLLC payments are Arbor Therapy and belong to George.
 ARBOR_GRULKE = re.compile(r"(?i)\b(amy\s+grulke|arbor\s+therap(?:y|ies)|arbor\s+therepy)\b")
 ARBOR_CUSTOMER = "Arbor Therapy (Amy Grulke, PLLC)"
@@ -182,6 +196,9 @@ def parse_message(subject: str, body: str, received: datetime, mailbox: str) -> 
 
 
 def _amount(subject: str, body: str) -> int | None:
+    paid = PAID_AMOUNT.search(body)
+    if paid:
+        return money_cents(paid.group(1))
     labeled = RECEIVED_AMOUNT.search(f"{subject}\n{body}")
     if labeled:
         return money_cents(labeled.group(1))
@@ -192,13 +209,28 @@ def _amount(subject: str, body: str) -> int | None:
     return None
 
 
+def _invoice_amount(body: str) -> float | None:
+    match = INVOICE_AMOUNT.search(body)
+    if not match:
+        return None
+    return float(Decimal(match.group(1).replace(",", "")).quantize(Decimal("0.01"), rounding=ROUND_HALF_UP))
+
+
+def _payment_method(body: str, txn: str) -> str:
+    match = PAYMENT_METHOD.search(body)
+    method = re.sub(r"\s+", " ", match.group(1)).strip() if match else "QuickBooks payment"
+    if txn and txn.casefold() not in method.casefold():
+        return f"{method} (txn {txn})"
+    return method
+
+
 def _customer(subject: str, body: str) -> str:
     named = SUBJECT_CUSTOMER.search(subject.strip())
     if named:
         return re.sub(r"\s+", " ", named.group(1)).strip()
     labeled = LABELED_LINE.search(body)
     if labeled:
-        return re.sub(r"\s+", " ", labeled.group(2)).strip()
+        return re.sub(r"\s+", " ", labeled.group(1)).strip()
     return ""
 
 
@@ -221,8 +253,8 @@ def _quickbooks_payment(subject: str, body: str, received: datetime, mailbox: st
     invoice = _invoice(subject, body)
     if not customer and not invoice and not txn:
         return None
-    method = f"QuickBooks payment (txn {txn})" if txn else "QuickBooks payment"
-    return apply_arbor_grulke(_record(
+    method = _payment_method(body, txn)
+    record = _record(
         mailbox=mailbox,
         received=received,
         customer=customer,
@@ -233,7 +265,9 @@ def _quickbooks_payment(subject: str, body: str, received: datetime, mailbox: st
         subject=re.sub(r"\s+", " ", subject).strip()[:240],
         qb_id=txn,
         kind="qb",
-    ))
+    )
+    record["invoice_amount"] = _invoice_amount(body)
+    return apply_arbor_grulke(record)
 
 
 def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> dict | None:
@@ -333,7 +367,7 @@ def workbook_keys(path: Path) -> tuple[set[str], set[tuple], set[tuple]]:
                 blob = f"{method or ''}\n{subject or ''}"
                 for txn in TXN.findall(blob):
                     qb_ids.add(txn.upper())
-                txn_short = re.findall(r"(?i)txn\s+([A-Z0-9]{6,})", blob)
+                txn_short = re.findall(r"(?i)(?:txn|authorization\s*id)\s+([A-Z0-9]{6,})", blob)
                 qb_ids.update(item.upper() for item in txn_short)
                 cents = money_cents(f"{Decimal(str(amount)):.2f}") if amount not in (None, "") else None
                 day = str(received or "")[:10].replace("/", "-")
