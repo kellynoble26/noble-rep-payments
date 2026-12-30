@@ -231,6 +231,8 @@ class ParseTests(unittest.TestCase):
         self.assertIsNotNone(item)
         self.assertEqual(item["kind"], "bank")
         self.assertEqual(item["amount_cents"], 118790)
+        self.assertEqual(item["customer"], "Arbor Therapy (Amy Grulke, PLLC)")
+        self.assertIn("Rep: George (007)", item["subject"])
 
     def test_duplicate_quickbooks_id_is_not_new(self):
         item = parse_message(

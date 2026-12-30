@@ -373,6 +373,11 @@ def apply_rep_map(rows: list[dict], map_path: Path) -> None:
         noted = subject_rep(row["subject"])
         if noted:
             row["rep"] = noted
+        if row["rep"] == "Unassigned" and re.search(
+            r"(?i)\b(amy\s+grulke|arbor\s+therap(?:y|ies)|arbor\s+therepy)\b",
+            f"{row['customer']} {row['subject']}",
+        ):
+            row["rep"] = "George"
         if row["rep"] == "Unassigned" and APPLY_REP_CODES:
             reps = code_reps(row)
             if len(reps) == 1:

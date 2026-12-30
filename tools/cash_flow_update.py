@@ -99,6 +99,9 @@ INCOMING_BANK_DEPOSIT = re.compile(
 BOFA_ALERT = re.compile(r"(?i)\b(bank of america|bofa)\b")
 # Incoming Sugey Moreno Zelles are rent payments, not customer receipts.
 RENT_ZELLE = re.compile(r"(?i)\bsugey\s+moreno\b")
+# Amy Grulke, PLLC payments are Arbor Therapy and belong to George.
+ARBOR_GRULKE = re.compile(r"(?i)\b(amy\s+grulke|arbor\s+therap(?:y|ies)|arbor\s+therepy)\b")
+ARBOR_CUSTOMER = "Arbor Therapy (Amy Grulke, PLLC)"
 # Owner draws and transfers between Noble GC and Noble Windows and Doors.
 INTERNAL_TRANSFER = re.compile(
     r"(?i)\b("
@@ -219,7 +222,7 @@ def _quickbooks_payment(subject: str, body: str, received: datetime, mailbox: st
     if not customer and not invoice and not txn:
         return None
     method = f"QuickBooks payment (txn {txn})" if txn else "QuickBooks payment"
-    return _record(
+    return apply_arbor_grulke(_record(
         mailbox=mailbox,
         received=received,
         customer=customer,
@@ -230,7 +233,7 @@ def _quickbooks_payment(subject: str, body: str, received: datetime, mailbox: st
         subject=re.sub(r"\s+", " ", subject).strip()[:240],
         qb_id=txn,
         kind="qb",
-    )
+    ))
 
 
 def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> dict | None:
@@ -253,7 +256,7 @@ def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> 
     labeled = BANK_HINT.search(subject) or BANK_HINT.search(body)
     label = re.sub(r"\s+", " ", labeled.group(0)).strip() if labeled else "Bank deposit"
     customer = _customer(subject, body) or label
-    return _record(
+    return apply_arbor_grulke(_record(
         mailbox=mailbox,
         received=received,
         customer=customer,
@@ -264,7 +267,18 @@ def _bank_deposit(subject: str, body: str, received: datetime, mailbox: str) -> 
         subject=re.sub(r"\s+", " ", subject).strip()[:240],
         qb_id="",
         kind="bank",
-    )
+    ))
+
+
+def apply_arbor_grulke(item: dict) -> dict:
+    blob = f"{item.get('customer') or ''} {item.get('subject') or ''}"
+    if not ARBOR_GRULKE.search(blob):
+        return item
+    item["customer"] = ARBOR_CUSTOMER
+    subject = item.get("subject") or ""
+    if "Rep: George (007)" not in subject:
+        item["subject"] = f"{subject}; Rep: George (007)".strip("; ")
+    return item
 
 
 def _record(**fields) -> dict:
